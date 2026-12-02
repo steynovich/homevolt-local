@@ -136,10 +136,15 @@ These are the details that cost time when unknown:
 - **Unit conversions** (helpers `_deci_to_unit`, `_centi_to_unit`, `_milli_to_unit` in `sensor.py`):
   `tmax`/`tmin`/`sys_temp` deci-°C → °C; nested `frequency` milli-Hz → Hz; `soc_avg` centi-% → %;
   inverter energy Wh → kWh; `up_time` ms → days.
-- **Device identity** comes from `ems[0].ecu_id`, falling back to a regex over the hostname
-  (`homevolt[_-]?…`), then the literal `"homevolt"`. Friendly name comes from the
-  `ecu_mdns_instance_name` param. The config-flow unique ID is this device ID, and reconfigure aborts
-  with `different_device` if it changes.
+- **Device identity** is the config entry's unique ID (`coordinator.device_id`), fixed at setup time.
+  Setup derives it from `ems[0].ecu_id`, falling back to a regex over the hostname
+  (`homevolt[_-]?…`), then the literal `"homevolt"`. Every entity unique ID and device identifier
+  is built from it. **Never build IDs from the live `ecu_id`**: firmware 2603.1.15 changed it from a
+  numeric serial to a MAC address, which orphaned every entity. The live value is
+  `coordinator.reported_device_id`, and setup stores it under `CONF_ECU_ID` when it differs, so
+  reconfigure and the user/zeroconf flows still recognise the battery. Older versions stored the
+  numeric serial as an `int` device identifier; `async_migrate_device_identifiers` turns it into a
+  string on setup. Friendly name comes from the `ecu_mdns_instance_name` param.
 - **Zeroconf** matches `_http._tcp.local.` with name `homevolt*`; rediscovery updates `CONF_HOST`.
 - Auth is optional (`BasicAuth` only when a password is set; default username `admin`). Repeated failed
   auth makes the device return 429.

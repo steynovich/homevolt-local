@@ -131,6 +131,30 @@ class TestHomevoltCoordinator:
         coordinator = HomevoltCoordinator(hass, mock_api, "192.168.1.100", {"ems": {}})
         assert coordinator.device_id == "homevolt"
 
+    async def test_device_id_numeric_ecu_id_is_string(
+        self, hass: HomeAssistant, mock_api: MagicMock
+    ) -> None:
+        """Test a numeric ecu_id (firmware before 2603.1.15) becomes a string."""
+        coordinator = HomevoltCoordinator(
+            hass, mock_api, "homevolt.local", {"ems": {"ems": [{"ecu_id": 269254591236680}]}}
+        )
+        assert coordinator.device_id == "269254591236680"
+
+    async def test_stable_device_id_wins_over_reported(
+        self, hass: HomeAssistant, mock_api: MagicMock
+    ) -> None:
+        """Test the entry's unique ID stays the device ID when the ecu_id changes."""
+        coordinator = HomevoltCoordinator(
+            hass,
+            mock_api,
+            "homevolt.local",
+            {"ems": {"ems": [{"ecu_id": "48ca43b8e2f4"}]}},
+            "269254591236680",
+        )
+        assert coordinator.device_id == "269254591236680"
+        assert coordinator.cluster_id == "269254591236680_cluster"
+        assert coordinator.reported_device_id == "48ca43b8e2f4"
+
     async def test_device_name_from_params(self, hass: HomeAssistant, mock_api: MagicMock) -> None:
         """Test device_name uses mdns instance name from params."""
         coordinator = HomevoltCoordinator(

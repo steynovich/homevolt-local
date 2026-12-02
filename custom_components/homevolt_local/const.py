@@ -8,6 +8,8 @@ DOMAIN = "homevolt_local"
 CONF_HOST = "host"
 CONF_PASSWORD = "password"
 CONF_USERNAME = "username"
+# ecu_id the device last reported, kept when it differs from the entry's unique ID
+CONF_ECU_ID = "ecu_id"
 
 DEFAULT_USERNAME = "admin"
 DEFAULT_SCAN_INTERVAL = 10  # seconds
