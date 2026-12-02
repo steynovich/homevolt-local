@@ -15,7 +15,7 @@ from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from ._compat import vol
 from .api import HomevoltApi, HomevoltAuthError, HomevoltConnectionError, HomevoltRateLimitError
-from .const import DOMAIN
+from .const import CONF_ECU_ID, DOMAIN
 from .coordinator import _extract_device_id_from_host, _extract_ecu_id
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,6 +39,18 @@ class HomevoltConfigFlow(ConfigFlow, domain=DOMAIN):
         self._host: str | None = None
         self._device_id: str | None = None
         self._reauth_entry: ConfigEntry | None = None
+
+    def _entry_with_reported_id(self, device_id: str) -> ConfigEntry | None:
+        """Return the entry whose device last reported this ecu_id.
+
+        After a firmware update changes the ecu_id, an entry keeps its original unique ID
+        and stores the new ecu_id under ``CONF_ECU_ID``. Discovery and manual setup check
+        both, so the same battery is not offered or added a second time.
+        """
+        for entry in self._async_current_entries(include_ignore=False):
+            if entry.data.get(CONF_ECU_ID) == device_id:
+                return entry
+        return None
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle the initial step."""
@@ -72,6 +84,8 @@ class HomevoltConfigFlow(ConfigFlow, domain=DOMAIN):
                 device_id = str(device_id)
                 await self.async_set_unique_id(device_id)
                 self._abort_if_unique_id_configured()
+                if self._entry_with_reported_id(device_id):
+                    return self.async_abort(reason="already_configured")
 
                 title = f"Homevolt {device_id}"
 
@@ -182,12 +196,16 @@ class HomevoltConfigFlow(ConfigFlow, domain=DOMAIN):
                 device_id = str(
                     _extract_ecu_id(ems_data) or _extract_device_id_from_host(host) or host
                 )
-                if reconfigure_entry.unique_id and device_id != reconfigure_entry.unique_id:
+                if reconfigure_entry.unique_id and device_id not in (
+                    reconfigure_entry.unique_id,
+                    reconfigure_entry.data.get(CONF_ECU_ID),
+                ):
                     return self.async_abort(reason="different_device")
 
                 self.hass.config_entries.async_update_entry(
                     reconfigure_entry,
                     data={
+                        **reconfigure_entry.data,
                         CONF_HOST: host,
                         CONF_USERNAME: username,
                         CONF_PASSWORD: password,
@@ -268,6 +286,13 @@ class HomevoltConfigFlow(ConfigFlow, domain=DOMAIN):
                 if ecu_id:
                     await self.async_set_unique_id(str(ecu_id))
                     self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
+                    if known_entry := self._entry_with_reported_id(str(ecu_id)):
+                        return self.async_update_reload_and_abort(
+                            known_entry,
+                            data_updates={CONF_HOST: self._host},
+                            reason="already_configured",
+                            reload_even_if_entry_is_unchanged=False,
+                        )
                     self._device_id = str(ecu_id)
 
                 title = f"Homevolt {self._device_id}"

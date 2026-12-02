@@ -126,8 +126,14 @@ class HomevoltCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         api: HomevoltApi,
         host: str,
         initial_data: dict[str, Any],
+        stable_device_id: str | None = None,
     ) -> None:
-        """Initialize the coordinator."""
+        """Initialize the coordinator.
+
+        ``stable_device_id`` is the config entry's unique ID. When set it is the device
+        ID, so a firmware update that changes the reported ``ecu_id`` (2603.1.15 switched
+        it from a numeric serial to a MAC address) keeps every entity and device ID.
+        """
         super().__init__(
             hass,
             _LOGGER,
@@ -137,15 +143,24 @@ class HomevoltCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.api = api
         self._host = host
         self._initial_data = initial_data
+        self._stable_device_id = stable_device_id
 
     @property
     def device_id(self) -> str:
-        """Return the device ID."""
+        """Return the device ID that entity unique IDs and device identifiers use."""
+        if self._stable_device_id:
+            return self._stable_device_id
+        return self.reported_device_id
+
+    @property
+    def reported_device_id(self) -> str:
+        """Return the device ID derived from what the device reports right now."""
         # Try to get ecu_id from EMS data
         ems_data = self.data.get("ems", {}) if self.data else self._initial_data.get("ems", {})
         ecu_id = _extract_ecu_id(ems_data)
         if ecu_id:
-            return ecu_id
+            # Older firmware reports ecu_id as a JSON number
+            return str(ecu_id)
 
         # Try to extract from hostname
         host_id = _extract_device_id_from_host(self._host)

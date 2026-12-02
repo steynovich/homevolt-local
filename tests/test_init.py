@@ -12,7 +12,7 @@ from custom_components.homevolt_local.api import (
     HomevoltConnectionError,
     HomevoltRateLimitError,
 )
-from custom_components.homevolt_local.const import DOMAIN
+from custom_components.homevolt_local.const import CONF_ECU_ID, DOMAIN
 from custom_components.homevolt_local.services import (
     SERVICE_CLEAR_SCHEDULE,
     SERVICE_REBOOT,
@@ -159,6 +159,117 @@ async def test_setup_entry_registers_devices(
 
     # HA 2026.12 made DeviceInfo a dataclass; dict-style use of it logs a deprecation
     assert "device infos are dataclasses" not in caplog.text
+
+
+async def test_setup_entry_keeps_ids_after_ecu_id_change(
+    hass: HomeAssistant,
+    mock_config_data: dict,
+    mock_all_data: dict,
+) -> None:
+    """Test a changed ecu_id keeps entity and device IDs, and migrates int identifiers.
+
+    Firmware 2603.1.15 changed the reported ecu_id from a numeric serial to a MAC
+    address. The entry keeps its unique ID, so every ID built from it must survive.
+    """
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    entry = MockConfigEntry(domain=DOMAIN, data=mock_config_data, unique_id="269254591236680")
+    entry.add_to_hass(hass)
+
+    # What earlier versions stored: a numeric device identifier and a string unique ID
+    device_registry = dr.async_get(hass)
+    old_device = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, 269254591236680)},  # type: ignore[arg-type]
+        name="Homevolt1",
+    )
+    device_registry.async_update_device(old_device.id, name_by_user="Garage battery")
+    entity_registry = er.async_get(hass)
+    old_entity = entity_registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "269254591236680_battery_soc",
+        config_entry=entry,
+        device_id=old_device.id,
+        suggested_object_id="homevolt1_battery_soc",
+    )
+
+    new_firmware_data = {**mock_all_data, "ems": {"ems": [{"ecu_id": "48ca43b8e2f4"}]}}
+    with patch(
+        "custom_components.homevolt_local.HomevoltApi",
+        autospec=True,
+    ) as mock_api_class:
+        mock_api = mock_api_class.return_value
+        mock_api.test_connection = AsyncMock(return_value=True)
+        mock_api.get_all_data = AsyncMock(return_value=new_firmware_data)
+
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    # The old device is kept, now with a string identifier
+    ecu_device = device_registry.async_get_device_by_identifier(
+        (DOMAIN, "269254591236680"), entry.entry_id
+    )
+    assert ecu_device is not None
+    assert ecu_device.id == old_device.id
+    assert ecu_device.name_by_user == "Garage battery"
+    assert (
+        device_registry.async_get_device_by_identifier((DOMAIN, "48ca43b8e2f4"), entry.entry_id)
+        is None
+    )
+
+    # Entities keep their unique IDs, so nothing is recreated with a _2 suffix
+    unique_ids = {
+        e.unique_id for e in er.async_entries_for_config_entry(entity_registry, entry.entry_id)
+    }
+    assert unique_ids
+    assert all(uid.startswith("269254591236680_") for uid in unique_ids)
+    assert entity_registry.async_get(old_entity.entity_id) is not None
+
+    # The new ecu_id is remembered for reconfigure and discovery
+    assert entry.data[CONF_ECU_ID] == "48ca43b8e2f4"
+
+
+async def test_remove_config_entry_device(
+    hass: HomeAssistant,
+    mock_config_data: dict,
+    mock_all_data: dict,
+) -> None:
+    """Test only devices that are no longer the ECU or cluster device can be removed."""
+    from homeassistant.helpers import device_registry as dr
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.homevolt_local import async_remove_config_entry_device
+
+    entry = MockConfigEntry(domain=DOMAIN, data=mock_config_data, unique_id="test123")
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.homevolt_local.HomevoltApi",
+        autospec=True,
+    ) as mock_api_class:
+        mock_api = mock_api_class.return_value
+        mock_api.test_connection = AsyncMock(return_value=True)
+        mock_api.get_all_data = AsyncMock(return_value=mock_all_data)
+
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    device_registry = dr.async_get(hass)
+    ecu_device = device_registry.async_get_device_by_identifier((DOMAIN, "test123"), entry.entry_id)
+    assert ecu_device is not None
+    stale_device = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "48ca43b8e2f4")}
+    )
+    stale_cluster = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "48ca43b8e2f4_cluster")}
+    )
+
+    assert not await async_remove_config_entry_device(hass, entry, ecu_device)
+    assert await async_remove_config_entry_device(hass, entry, stale_device)
+    assert await async_remove_config_entry_device(hass, entry, stale_cluster)
 
 
 class TestAsyncUnloadEntry:

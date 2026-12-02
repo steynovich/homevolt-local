@@ -68,6 +68,29 @@ def get_ecu_device_info(coordinator: HomevoltCoordinator) -> DeviceInfo:
     return DeviceInfo(**_ecu_device_fields(coordinator))  # type: ignore[typeddict-item, unused-ignore]
 
 
+def async_migrate_device_identifiers(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Turn numeric device identifiers into strings.
+
+    Firmware before 2603.1.15 reported ``ecu_id`` as a JSON number, and earlier versions
+    stored it unconverted as the ECU device identifier. The device ID is a string now,
+    so without this the ECU device would be recreated and lose its name, area and ID.
+    """
+    device_registry = dr.async_get(hass)
+    devices = dr.async_entries_for_config_entry(device_registry, entry.entry_id)
+    taken = {identifier for device in devices for identifier in device.identifiers}
+    for device in devices:
+        identifiers = {
+            (domain, value if isinstance(value, str) else str(value))
+            for domain, value in device.identifiers
+        }
+        if identifiers == device.identifiers:
+            continue
+        if (identifiers - device.identifiers) & taken:
+            # A device already holds the string form; leave both for the user to sort out
+            continue
+        device_registry.async_update_device(device.id, new_identifiers=identifiers)
+
+
 def async_register_ecu_device(
     hass: HomeAssistant, entry: ConfigEntry, coordinator: HomevoltCoordinator
 ) -> str:

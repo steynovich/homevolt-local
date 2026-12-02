@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
-from custom_components.homevolt_local.const import DOMAIN
+from custom_components.homevolt_local.const import CONF_ECU_ID, DOMAIN
 
 
 async def test_form(hass: HomeAssistant, mock_setup_entry: AsyncMock) -> None:
@@ -561,3 +561,128 @@ async def test_zeroconf_discovery_already_configured(
 
     # Verify host was updated
     assert entry.data[CONF_HOST] == "192.168.1.100"
+
+
+# A firmware update changed the reported ecu_id; the entry keeps its unique ID
+
+
+async def test_reconfigure_flow_accepts_reported_ecu_id(
+    hass: HomeAssistant,
+    mock_setup_entry: AsyncMock,
+) -> None:
+    """Test reconfigure accepts the ecu_id the device reported after a firmware update."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_HOST: "homevolt-old.local",
+            CONF_USERNAME: "admin",
+            CONF_PASSWORD: "testpass",
+            CONF_ECU_ID: "48ca43b8e2f4",
+        },
+        unique_id="269254591236680",
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.homevolt_local.config_flow.HomevoltApi",
+        autospec=True,
+    ) as mock_api_class:
+        mock_api = mock_api_class.return_value
+        mock_api.test_connection = AsyncMock(return_value={"status": "ok"})
+        mock_api.get_ems = AsyncMock(return_value={"ems": [{"ecu_id": "48ca43b8e2f4"}]})
+        mock_api.close = AsyncMock()
+
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_HOST: "homevolt-new.local", CONF_USERNAME: "admin", CONF_PASSWORD: "testpass"},
+        )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_HOST] == "homevolt-new.local"
+    assert entry.data[CONF_ECU_ID] == "48ca43b8e2f4"
+    assert entry.unique_id == "269254591236680"
+
+
+async def test_user_flow_aborts_for_reported_ecu_id(
+    hass: HomeAssistant,
+    mock_setup_entry: AsyncMock,
+) -> None:
+    """Test adding a battery by hand aborts when an entry already knows its new ecu_id."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_HOST: "192.168.1.50", CONF_ECU_ID: "48ca43b8e2f4"},
+        unique_id="269254591236680",
+    ).add_to_hass(hass)
+
+    with patch(
+        "custom_components.homevolt_local.config_flow.HomevoltApi",
+        autospec=True,
+    ) as mock_api_class:
+        mock_api = mock_api_class.return_value
+        mock_api.test_connection = AsyncMock(return_value={"status": "ok"})
+        mock_api.get_ems = AsyncMock(return_value={"ems": [{"ecu_id": "48ca43b8e2f4"}]})
+        mock_api.close = AsyncMock()
+
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: "192.168.1.50"}
+        )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
+async def test_zeroconf_confirm_aborts_for_reported_ecu_id(
+    hass: HomeAssistant,
+    mock_setup_entry: AsyncMock,
+) -> None:
+    """Test discovery of a battery with a changed ecu_id updates the known entry."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_HOST: "192.168.1.50", CONF_ECU_ID: "48ca43b8e2f4"},
+        unique_id="269254591236680",
+    )
+    entry.add_to_hass(hass)
+
+    discovery_info = ZeroconfServiceInfo(
+        ip_address=ip_address("192.168.1.100"),
+        ip_addresses=[ip_address("192.168.1.100")],
+        hostname="homevolt-48ca43b8e2f4.local.",
+        name="homevolt-48ca43b8e2f4._http._tcp.local.",
+        port=80,
+        properties={},
+        type="_http._tcp.local.",
+    )
+
+    with patch(
+        "custom_components.homevolt_local.config_flow.HomevoltApi",
+        autospec=True,
+    ) as mock_api_class:
+        mock_api = mock_api_class.return_value
+        mock_api.test_connection = AsyncMock(return_value={"status": "ok"})
+        mock_api.get_ems = AsyncMock(return_value={"ems": [{"ecu_id": "48ca43b8e2f4"}]})
+        mock_api.close = AsyncMock()
+
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=discovery_info
+        )
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data[CONF_HOST] == "192.168.1.100"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
